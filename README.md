@@ -9,6 +9,107 @@
 
 ---
 
+## Phase 1 Progress
+
+| Milestone | Status |
+|---|---|
+| Dataset Validation | ✅ Complete |
+| EDA | ✅ Complete |
+| Assumption Validation | ✅ Complete (23/23 passed) |
+| Baseline Modeling | ✅ Complete |
+| TimeSeriesSplit CV | ✅ Complete |
+| Submission Generation | ✅ Complete (4/4 valid) |
+
+### Confirmed Assumptions
+- Train rows: 77,299 | Test rows: 41,778 | Columns correct
+- Temporal holdout confirmed: Train Day 49 ends at hour 2, Test starts at hour 2
+- Zero row overlap between train and test on (geohash, day, timestamp)
+- 10 unseen geohashes in test (expected)
+- RoadType nulls: 600 | Temperature nulls: 2,495 | Weather nulls: 797
+- RoadType 100% recoverable from geohash mode (443/443 null geohashes recoverable)
+- Demand skewness: 3.73 | min > 0 | max = 1.0
+
+### Rejected Assumptions
+- None. All 23 README assumptions validated successfully.
+
+### Key Findings
+- **Dominant signal:** `geohash × hour` interaction explains **94.8%** of training variance (R² = 0.948)
+- **RoadType mean encoder** scores **74.9 R²** — strong standalone signal
+- **NumberofLanes** carries strong independent signal: lanes 4-5 have mean demand ~0.60 vs lanes 1-3 ~0.08
+- **LargeVehicles** shows clear split: Allowed ~0.13 vs Not Allowed ~0.07
+- **Temperature-demand correlation:** 0.0031 (near-zero standalone)
+- **Weather:** near-identical demand across all categories (range < 0.005)
+- **Demand distribution:** highly right-skewed (skewness 3.73), 72.7% of records have demand < 0.1
+- **Train hours:** 0-23 | **Test hours:** 2-13 only (distribution shift risk for hours 14-23)
+
+### Data Quality Observations
+- No duplicate rows in train or test
+- No nulls in target `demand`
+- All geohashes are 6 characters, share `qp0` prefix
+- 6 unique prefix-4 values, 56 unique prefix-5 values
+- RoadType nulls perfectly recoverable from geohash mode
+
+### Top 10 Feature Candidates
+1. `geohash × hour` interaction (R² ~0.948) — MUST be OOF encoded
+2. `RoadType` mean (R² ~0.75)
+3. `NumberofLanes` (strong categorical split)
+4. `geohash` mean alone (R² ~0.69)
+5. `RoadType × hour` interaction (R² ~0.7545)
+6. `LargeVehicles` (Allowed vs Not Allowed)
+7. `hour` / time-of-day buckets
+8. `geohash_prefix5` / `geohash_prefix4` aggregations
+9. `is_highway` binary
+10. `Temperature` / `Weather` (low standalone, possible interaction value only)
+
+### Risks Discovered
+- **Temporal leakage risk:** KFold is invalid; must use TimeSeriesSplit sorted by day+hour
+- **Distribution shift:** Test only covers hours 2-13; hours 14-23 exist only in train
+- **Unseen geohashes:** 10 geohashes in test not present in train (requires prefix5 → prefix4 → hour → global fallback)
+- **OOF encoding leakage:** Computing `geohash × hour` mean on full train and applying to same rows would leak target; must compute per-fold
+
+### Baseline Model Results
+
+| Model | Train R² (in-sample) | CV R² (mean±std) | OOF R² | Submission File |
+|---|---|---|---|---|
+| Dummy (global mean) | 0.00 | — | — | `submissions/sub_v1_dummy.csv` |
+| RoadType Mean Encoder | 75.11 | — | — | `submissions/sub_v2_roadtype_mean.csv` |
+| LightGBM Basic | 91.77 | — | — | `submissions/sub_v3_lgbm_basic.csv` |
+| LightGBM Basic (CV) | — | **80.09 ± 5.34** | **81.74** | `submissions/sub_v4_lgbm_cv.csv` |
+
+**CV Fold Scores:** [82.14, 84.27, 86.43, 72.87, 74.75]
+
+**Top 10 Feature Importances (Basic LightGBM):**
+
+| Rank | Feature | Importance |
+|---|---|---|
+| 1 | `geohash_enc` | 19,311 |
+| 2 | `Temperature_filled` | 16,494 |
+| 3 | `timestamp_numeric` | 8,027 |
+| 4 | `prefix5_enc` | 3,776 |
+| 5 | `hour` | 2,966 |
+| 6 | `hour_sin` | 2,693 |
+| 7 | `hour_cos` | 2,505 |
+| 8 | `NumberofLanes` | 2,351 |
+| 9 | `minute` | 1,707 |
+| 10 | `roadtype_enc` | 927 |
+
+**Key Observations:**
+- CV R² (80.09) is honest; in-sample train R² (91.77) is inflated by leakage — ignore in-sample scores
+- Fold 3 scored highest (86.43); Folds 4-5 dropped to ~73-74, likely due to distribution shift (hours 14-23 only in early train)
+- `geohash_enc` is the dominant feature by far; `Temperature_filled` ranked high likely because it correlates with geohash clusters
+- **Best submission to upload first:** `sub_v2_roadtype_mean.csv` (known ~75 train R², gives real LB reference)
+- **Best CV-based submission:** `sub_v4_lgbm_cv.csv` (80.09 mean CV R²)
+
+### Recommended Next Steps
+1. Build `geohash × hour` OOF target encoding pipeline with strict fold discipline (expected +10–15 R²)
+2. Implement fallback hierarchy for unseen test geohashes: prefix5×hour → prefix4×hour → hour mean → global mean
+3. Test log1p target transform in CV to address right-skewness
+4. Address Fold 4-5 performance drop — investigate distribution shift in late hours
+5. Add `NumberofLanes` interactions and `LargeVehicles` as stronger features
+6. Do not prioritize Temperature or Weather standalone features — confirmed near-zero signal
+
+---
+
 ## Table of Contents
 
 1. [Project Overview](#1-project-overview)
